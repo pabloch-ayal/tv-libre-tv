@@ -390,7 +390,6 @@ fun TvLibreAndroidTvApp() {
             showTrackDialog -> showTrackDialog = false
             pendingLockedAction != null -> pendingLockedAction = null
             showPinSetupDialog -> showPinSetupDialog = false
-            showOsd && !isCurrentVod -> showOsd = false
             isFullscreen -> isFullscreen = false
             selectedVodDetail != null -> selectedVodDetail = null
             showSearchBar -> {
@@ -474,9 +473,9 @@ fun TvLibreAndroidTvApp() {
 
             if (showOsd) {
             if (!isCurrentVod) {
-                val quickList = remember(channels, selectedCategory, currentStreamUrl) {
-                    val base = if (selectedCategory == "Todos" || selectedCategory == "Favoritos") channels
-                    else channels.filter { it.category.equals(selectedCategory, ignoreCase = true) }
+                val quickList = remember(channels, activeSection, currentStreamUrl) {
+                    val base = if (activeSection == "DEPORTES") channels.filter { isSportsChannel(it.title, it.category) }
+                    else channels.filter { !it.isCustomList }
                     base.ifEmpty { channels }
                 }
                 Box(
