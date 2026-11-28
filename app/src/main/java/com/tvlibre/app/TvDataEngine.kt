@@ -33,7 +33,8 @@ data class VodItem(
     val xtreamUser: String = "",
     val xtreamPass: String = "",
     val userAgent: String = "",
-    val referer: String = ""
+    val referer: String = "",
+    val isCustomList: Boolean = false
 )
 
 data class MatchEvent(
