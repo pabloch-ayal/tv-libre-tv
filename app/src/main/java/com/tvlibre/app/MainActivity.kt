@@ -333,9 +333,9 @@ fun TvLibreAndroidTvApp() {
             sourcesList.forEachIndexed { i, src ->
                 try {
                     val parsed = parseUniversalSource(src, "Mi Lista ${i + 1}")
-                    allCh.addAll(parsed.channels)
-                    allMov.addAll(parsed.movies)
-                    allSer.addAll(parsed.series)
+                    allCh.addAll(parsed.channels.map { it.copy(isCustomList = true, rawGroup = it.category) })
+                    allMov.addAll(parsed.movies.map { it.copy(isCustomList = true) })
+                    allSer.addAll(parsed.series.map { it.copy(isCustomList = true) })
                     allMat.addAll(parsed.todayMatches)
                 } catch (_: Exception) {}
             }
@@ -358,7 +358,7 @@ fun TvLibreAndroidTvApp() {
                 }
             } catch (_: Exception) {}
 
-            val cleanCh = allCh.distinctBy { it.streamUrl }
+            val cleanCh = allCh.distinctBy { it.streamUrl }.sortedWith(compareBy<TvChannel>({ getNationalPriorityIndex(it.title) }, { it.title.lowercase() }))
             val cleanMov = allMov.distinctBy { it.streamUrl }
             val cleanSer = allSer.distinctBy { it.title }
             val cleanMat = allMat.distinctBy { it.streamUrl }
