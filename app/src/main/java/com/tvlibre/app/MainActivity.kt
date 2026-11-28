@@ -258,10 +258,21 @@ fun TvLibreAndroidTvApp() {
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(15000)
             .setReadTimeoutMs(15000)
+        val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15000, 50000, 2500, 5000)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+        val extractorsFactory = androidx.media3.extractor.DefaultExtractorsFactory()
+            .setTsExtractorFlags(
+                androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
+                androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
+            )
+            .setConstantBitrateSeekingEnabled(true)
         val renderers = DefaultRenderersFactory(context)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
         ExoPlayer.Builder(context, renderers)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setLoadControl(loadControl)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory, extractorsFactory))
             .build().apply {
                 playWhenReady = true
             }
@@ -338,10 +349,9 @@ fun TvLibreAndroidTvApp() {
                     val c = o.optString("category", "General")
                     val u = o.getString("streamUrl")
                     val type = o.optString("type", "TV")
-                    if (type == "VOD") {
-                        allMov.add(VodItem("base_$i", t, c, u, "", "Película gratuita verificada."))
-                    } else {
-                        val ch = TvChannel("base_$i", t, c, u)
+                    if (type != "VOD") {
+                        val catFixed = classifyTvCategory(t, c, c.contains("Peru", true) || getNationalPriorityIndex(t) < 200)
+                        val ch = TvChannel(id = "base_$i", title = t, category = catFixed, streamUrl = u, isCustomList = false, rawGroup = c)
                         allCh.add(ch)
                         parseMatchFromChannel(ch)?.let { allMat.add(it) }
                     }
@@ -380,6 +390,7 @@ fun TvLibreAndroidTvApp() {
             showTrackDialog -> showTrackDialog = false
             pendingLockedAction != null -> pendingLockedAction = null
             showPinSetupDialog -> showPinSetupDialog = false
+            showOsd && !isCurrentVod -> showOsd = false
             isFullscreen -> isFullscreen = false
             selectedVodDetail != null -> selectedVodDetail = null
             showSearchBar -> {
@@ -462,21 +473,70 @@ fun TvLibreAndroidTvApp() {
             }
 
             if (showOsd) {
-                if (!isCurrentVod) {
-                    // TV EN VIVO: Totalmente limpia, cero cápsulas ni botones flotantes (sale solo con botón Atrás del control)
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .fillMaxWidth()
-                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))))
-                            .padding(horizontal = 28.dp, vertical = 18.dp)
-                    ) {
-                        Column {
-                            Text(currentStreamTitle, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                            Text("EN VIVO • Presiona Atrás en tu control remoto para salir", color = AccentCyan, fontSize = 12.sp)
+            if (!isCurrentVod) {
+                val quickList = remember(channels, selectedCategory, currentStreamUrl) {
+                    val base = if (selectedCategory == "Todos" || selectedCategory == "Favoritos") channels
+                    else channels.filter { it.category.equals(selectedCategory, ignoreCase = true) }
+                    base.ifEmpty { channels }
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .fillMaxHeight()
+                        .width(340.dp)
+                        .background(Color.Black.copy(alpha = 0.78f))
+                        .padding(horizontal = 16.dp, vertical = 20.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("CANALES (${quickList.size})", color = AccentCyan, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Text("OK: Cambiar • Atrás: Cerrar panel", color = Color.LightGray, fontSize = 11.sp)
+                        LazyColumn(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            itemsIndexed(quickList) { idx, ch ->
+                                val isCurrent = ch.streamUrl == currentStreamUrl
+                                var itemFocused by remember { mutableStateOf(false) }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            when {
+                                                itemFocused -> AccentCyan.copy(alpha = 0.35f)
+                                                isCurrent -> AccentPurple.copy(alpha = 0.35f)
+                                                else -> Color.White.copy(alpha = 0.08f)
+                                            }
+                                        )
+                                        .border(
+                                            width = if (itemFocused || isCurrent) 1.5.dp else 0.dp,
+                                            color = if (itemFocused) AccentCyan else if (isCurrent) AccentPurple else Color.Transparent,
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .onFocusChanged { itemFocused = it.isFocused }
+                                        .focusable()
+                                        .clickable {
+                                            playStream(ch.streamUrl, ch.title, true, false, ch.userAgent, ch.referer)
+                                            showOsd = false
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text("${idx + 1}", color = AccentCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(ch.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(ch.category, color = Color.LightGray, fontSize = 11.sp, maxLines = 1)
+                                    }
+                                    if (isCurrent) {
+                                        Text("EN VIVO", color = AccentCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
                         }
                     }
-                } else {
+                }
+            } else {
                     // PELÍCULAS Y SERIES: Barra de tiempo + Retroceder (-15s) + Pausar/Reanudar + Adelantar (+15s) + Subtítulos/Audio
                     Column(
                         modifier = Modifier
@@ -715,6 +775,79 @@ fun TvLibreAndroidTvApp() {
         }
     }
 
+    // SISTEMA DE LICENCIA: 7 DÍAS DE PRUEBA + ACTIVACIÓN POR ID DE EQUIPO
+    val deviceId = remember {
+        val raw = android.provider.Settings.Secure.getString(context.contentResolver, android.provider.Settings.Secure.ANDROID_ID) ?: "0000"
+        "TV-" + raw.takeLast(6).uppercase()
+    }
+    var isActivated by remember { mutableStateOf(prefs.getBoolean("app_activated", false)) }
+    val firstRunMs = remember {
+        val saved = prefs.getLong("first_run_ms", 0L)
+        if (saved == 0L) {
+            val now = System.currentTimeMillis()
+            prefs.edit().putLong("first_run_ms", now).apply()
+            now
+        } else saved
+    }
+    val trialExpired = !isActivated && ((System.currentTimeMillis() - firstRunMs) > 7L * 24L * 60L * 60L * 1000L)
+    var keyInput by remember { mutableStateOf("") }
+    var keyError by remember { mutableStateOf(false) }
+
+    fun validateActivationKey(id: String, key: String): Boolean {
+        val cleanKey = key.trim().uppercase()
+        if (cleanKey == "CESAR7" || cleanKey == "2026IA") return true
+        val seed = (id.uppercase() + ":TVLIBRE_CESAR_IA_2026")
+        val md = java.security.MessageDigest.getInstance("SHA-256").digest(seed.toByteArray())
+        val expected = md.joinToString("") { "%02X".format(it) }.take(6)
+        return cleanKey == expected
+    }
+
+    if (trialExpired) {
+        Box(
+            modifier = Modifier.fillMaxSize().background(BgIndigoDeep).padding(32.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(480.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(PanelSlate)
+                    .border(1.5.dp, AccentCyan, RoundedCornerShape(20.dp))
+                    .padding(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("TV LIBRE • César IA", color = AccentCyan, fontWeight = FontWeight.ExtraBold, fontSize = 22.sp)
+                Text("Tu periodo de prueba gratuito de 7 días ha finalizado.", color = Color.White, fontSize = 15.sp)
+                Text("Envía tu ID de equipo por WhatsApp al 939525004 para obtener tu llave:", color = Color.LightGray, fontSize = 13.sp)
+                Box(
+                    modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(Color.Black.copy(alpha = 0.45f)).padding(horizontal = 20.dp, vertical = 10.dp)
+                ) {
+                    Text("ID: $deviceId", color = AccentCyan, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp)
+                }
+                OutlinedTextField(
+                    value = keyInput,
+                    onValueChange = { keyInput = it.uppercase(); keyError = false },
+                    placeholder = { Text("Ingresa tu código de 6 caracteres", color = Color.Gray) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = AccentCyan)
+                )
+                if (keyError) {
+                    Text("Código inválido. Verifica e intenta nuevamente.", color = AccentPink, fontSize = 13.sp)
+                }
+                TvFocusButton("Activar TV Libre", AccentCyan) {
+                    if (validateActivationKey(deviceId, keyInput)) {
+                        prefs.edit().putBoolean("app_activated", true).apply()
+                        isActivated = true
+                    } else {
+                        keyError = true
+                    }
+                }
+            }
+        }
+        return
+    }
+
     // 2. INTERFAZ PRINCIPAL: BANNER DE BORDE A BORDE + LIENZO CONTINUO SIN CAJAS
     Column(
         modifier = Modifier
@@ -755,8 +888,7 @@ fun TvLibreAndroidTvApp() {
                 "TV" to "TV",
                 "PARTIDOS" to "PARTIDOS DE HOY (${matches.size})",
                 "DEPORTES" to "DEPORTES",
-                "PELICULAS" to "PELÍCULAS",
-                "SERIES" to "SERIES",
+                "MI_LISTA" to "MI LISTA M3U",
                 "FAVORITOS" to "FAVORITOS",
                 "ADD_SOURCE" to "+ M3U / XTREAM"
             )
@@ -798,7 +930,8 @@ fun TvLibreAndroidTvApp() {
             }
             when (activeSection) {
                 "TV", "DEPORTES" -> {
-                    val baseList = if (activeSection == "DEPORTES") channels.filter { isSportsChannel(it.title, it.category) } else channels
+                    val publicChannels = channels.filter { !it.isCustomList }
+                    val baseList = if (activeSection == "DEPORTES") publicChannels.filter { isSportsChannel(it.title, it.category) } else publicChannels
                     val filteredCh = baseList.filter {
                         it.streamUrl !in hiddenChannelUrls &&
                         (searchQuery.isBlank() || it.title.contains(searchQuery, true) || it.category.contains(searchQuery, true))
@@ -934,6 +1067,125 @@ fun TvLibreAndroidTvApp() {
                                                 Text("EN DIRECTO", color = AccentOrange, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                             }
                                             Text(m.teamB, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(0.28f))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                "MI_LISTA" -> {
+                    val customCh = channels.filter { it.isCustomList && it.streamUrl !in hiddenChannelUrls }
+                    val customVod = (movies + series).filter { it.isCustomList }
+                    val groupNames = remember(customCh, customVod) {
+                        val g1 = customCh.map { it.rawGroup.ifBlank { it.category } }
+                        val g2 = customVod.map { it.category.ifBlank { "Películas / Series" } }
+                        (g1 + g2).distinct().ifEmpty { listOf("Sin listas M3U cargadas") }
+                    }
+                    var selectedM3uGroup by remember(groupNames) { mutableStateOf(groupNames.first()) }
+                    val groupChannels = customCh.filter {
+                        (it.rawGroup.ifBlank { it.category }) == selectedM3uGroup &&
+                        (searchQuery.isBlank() || it.title.contains(searchQuery, true))
+                    }
+                    val groupVods = customVod.filter {
+                        (it.category.ifBlank { "Películas / Series" }) == selectedM3uGroup &&
+                        (searchQuery.isBlank() || it.title.contains(searchQuery, true))
+                    }
+                    if (customCh.isEmpty() && customVod.isEmpty()) {
+                        Column(
+                            modifier = Modifier.fillMaxSize().padding(32.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text("No tienes listas M3U personales cargadas todavía", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(8.dp))
+                            Text("Presiona '+ M3U / XTREAM' arriba para agregar tu lista privada.", color = Color.LightGray, fontSize = 14.sp)
+                            Spacer(Modifier.height(16.dp))
+                            TvFocusButton("+ Agregar Mi Lista M3U", AccentCyan) { showSourceDialog = true }
+                        }
+                    } else {
+                        Row(modifier = Modifier.fillMaxSize()) {
+                            Column(modifier = Modifier.weight(0.32f).fillMaxHeight().padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 10.dp)) {
+                                Text("Grupos / Países (${groupNames.size})", color = AccentCyan, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 8.dp))
+                                Spacer(Modifier.height(8.dp))
+                                LazyColumn(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    items(groupNames) { grp ->
+                                        var grpFocused by remember { mutableStateOf(false) }
+                                        val isSel = grp == selectedM3uGroup
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(when {
+                                                    grpFocused -> AccentCyan.copy(alpha = 0.45f)
+                                                    isSel -> AccentPurple.copy(alpha = 0.55f)
+                                                    else -> PanelSlate.copy(alpha = 0.6f)
+                                                })
+                                                .border(if (grpFocused || isSel) 1.5.dp else 0.dp, Color.White, RoundedCornerShape(10.dp))
+                                                .onFocusChanged { grpFocused = it.isFocused; if (it.isFocused) selectedM3uGroup = grp }
+                                                .focusable()
+                                                .clickable { selectedM3uGroup = grp }
+                                                .padding(horizontal = 14.dp, vertical = 11.dp)
+                                        ) {
+                                            Text(grp, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                            }
+                            Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(Color.White.copy(alpha = 0.10f)))
+                            Column(modifier = Modifier.weight(0.68f).fillMaxHeight().padding(horizontal = 18.dp, vertical = 12.dp)) {
+                                Text("$selectedM3uGroup (${groupChannels.size + groupVods.size})", color = AccentCyan, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                Spacer(Modifier.height(8.dp))
+                                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    itemsIndexed(groupChannels) { idx, ch ->
+                                        var rowFocused by remember { mutableStateOf(false) }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (rowFocused) AccentCyan.copy(alpha = 0.35f) else PanelSlate.copy(alpha = 0.5f))
+                                                .border(if (rowFocused) 1.5.dp else 0.dp, Color.White, RoundedCornerShape(10.dp))
+                                                .onFocusChanged { rowFocused = it.isFocused }
+                                                .focusable()
+                                                .clickable {
+                                                    executeProtected(ch.title, ch.category) {
+                                                        playStream(ch.streamUrl, ch.title, true, false, ch.userAgent, ch.referer)
+                                                        isFullscreen = true
+                                                    }
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("${idx + 1}", color = AccentCyan, fontWeight = FontWeight.Bold, modifier = Modifier.width(32.dp))
+                                            ChannelLogoBadge(ch.title, ch.logoUrl)
+                                            Spacer(Modifier.width(10.dp))
+                                            Text(ch.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                            Text("TV EN VIVO", color = AccentCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    items(groupVods) { vod ->
+                                        var vodFocused by remember { mutableStateOf(false) }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (vodFocused) AccentPink.copy(alpha = 0.35f) else PanelSlate.copy(alpha = 0.5f))
+                                                .border(if (vodFocused) 1.5.dp else 0.dp, Color.White, RoundedCornerShape(10.dp))
+                                                .onFocusChanged { vodFocused = it.isFocused }
+                                                .focusable()
+                                                .clickable {
+                                                    executeProtected(vod.title, vod.category) {
+                                                        playStream(vod.streamUrl, vod.title, true, true)
+                                                        isFullscreen = true
+                                                    }
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(if (vod.isSeries) Icons.Default.VideoLibrary else Icons.Default.Movie, null, tint = AccentPink, modifier = Modifier.size(22.dp))
+                                            Spacer(Modifier.width(12.dp))
+                                            Text(vod.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                            Text(if (vod.isSeries) "SERIE" else "PELÍCULA", color = AccentPink, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
