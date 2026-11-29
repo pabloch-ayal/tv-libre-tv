@@ -235,13 +235,16 @@ fun TvLibreAndroidTvApp() {
 
     val libVlc = remember {
         val options = arrayListOf(
-            "--network-caching=6000",
-            "--live-caching=6000",
-            "--clock-jitter=0",
-            "--clock-synchro=0",
+            "--network-caching=8000",
+            "--live-caching=8000",
+            "--file-caching=8000",
+            "--sout-mux-caching=4000",
+            "--clock-jitter=500",
+            "--clock-synchro=1",
             "--http-reconnect",
+            "--http-continuous",
             "--http-user-agent=VLC/3.0.20 LibVLC/3.0.20",
-            "--avcodec-fast"
+            "--codec=mediacodec_ndk,all"
         )
         LibVLC(context, options)
     }
@@ -289,7 +292,7 @@ fun TvLibreAndroidTvApp() {
             vlcPlayer.stop()
             val media = Media(libVlc, Uri.parse(url)).apply {
                 setHWDecoderEnabled(true, false)
-                addOption(":network-caching=6000")
+                addOption(":network-caching=8000")
                 addOption(":http-user-agent=$effectiveUa")
                 addOption(":http-reconnect")
                 if (referer.isNotBlank()) {
