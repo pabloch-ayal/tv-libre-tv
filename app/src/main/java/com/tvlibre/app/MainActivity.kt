@@ -44,17 +44,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.Player
-import androidx.media3.common.TrackSelectionOverride
-import androidx.media3.common.Tracks
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.exoplayer.DefaultRenderersFactory
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.ui.PlayerView
+import android.net.Uri
+import org.videolan.libvlc.LibVLC
+import org.videolan.libvlc.Media
+import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.util.VLCVideoLayout
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -178,7 +172,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(UnstableApi::class)
 @Composable
 fun TvLibreAndroidTvApp() {
     val context = LocalContext.current
@@ -246,40 +239,32 @@ fun TvLibreAndroidTvApp() {
         }
     }
 
-    val httpDataSourceFactory = remember {
-        DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(10000)
-            .setReadTimeoutMs(10000)
+    val libVlc = remember {
+        val options = arrayListOf(
+            "--network-caching=6000",
+            "--live-caching=6000",
+            "--clock-jitter=0",
+            "--clock-synchro=0",
+            "--http-reconnect",
+            "--http-user-agent=VLC/3.0.20 LibVLC/3.0.20",
+            "--avcodec-fast"
+        )
+        LibVLC(context, options)
     }
-    val exoPlayer = remember {
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent("VLC/3.0.18 LibVLC/3.0.18")
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15000)
-            .setReadTimeoutMs(15000)
-        val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15000, 50000, 2500, 5000)
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
-        val extractorsFactory = androidx.media3.extractor.DefaultExtractorsFactory()
-            .setTsExtractorFlags(
-                androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
-                androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
-            )
-            .setConstantBitrateSeekingEnabled(true)
-        val renderers = DefaultRenderersFactory(context)
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
-        ExoPlayer.Builder(context, renderers)
-            .setLoadControl(loadControl)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory, extractorsFactory))
-            .build().apply {
-                playWhenReady = true
-            }
+
+    val vlcPlayer = remember {
+        MediaPlayer(libVlc)
     }
 
     DisposableEffect(Unit) {
-        onDispose { exoPlayer.release() }
+        onDispose {
+            try {
+                vlcPlayer.stop()
+                vlcPlayer.detachViews()
+                vlcPlayer.release()
+                libVlc.release()
+            } catch (_: Exception) {}
+        }
     }
 
     fun executeProtected(title: String, category: String, action: () -> Unit) {
@@ -305,17 +290,27 @@ fun TvLibreAndroidTvApp() {
         streamOfflineMessage = null
         if (resetTried) triedUrlsForCurrent = setOf(url)
 
-        val headers = mutableMapOf<String, String>()
-        if (referer.isNotBlank()) headers["Referer"] = referer
-        val effectiveUa = userAgent.ifBlank { "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36" }
-        httpDataSourceFactory.setUserAgent(effectiveUa)
-        httpDataSourceFactory.setDefaultRequestProperties(headers)
-        exoPlayer.setMediaItem(MediaItem.fromUri(url))
-        exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
+        val effectiveUa = userAgent.ifBlank { "VLC/3.0.20 LibVLC/3.0.20" }
+        try {
+            vlcPlayer.stop()
+            val media = Media(libVlc, Uri.parse(url)).apply {
+                setHWDecoderEnabled(true, false)
+                addOption(":network-caching=6000")
+                addOption(":http-user-agent=$effectiveUa")
+                addOption(":http-reconnect")
+                if (referer.isNotBlank()) {
+                    addOption(":http-referrer=$referer")
+                }
+            }
+            vlcPlayer.media = media
+            media.release()
+            vlcPlayer.play()
+        } catch (_: Exception) {
+            streamOfflineMessage = "Error al abrir transmisión"
+        }
     }
 
-    fun toggleFavorite(url: String) {
+        fun toggleFavorite(url: String) {
         val updated = favoriteUrls.toMutableSet()
         if (url in updated) updated.remove(url) else updated.add(url)
         favoriteUrls = updated
@@ -406,28 +401,33 @@ fun TvLibreAndroidTvApp() {
         var currentPosMs by remember { mutableLongStateOf(0L) }
         var totalDurMs by remember { mutableLongStateOf(0L) }
         val playPauseFocus = remember { FocusRequester() }
+        val channelListFocus = remember { FocusRequester() }
 
         LaunchedEffect(isFullscreen, isCurrentVod) {
             while (isFullscreen) {
-                currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-                totalDurMs = exoPlayer.duration.coerceAtLeast(0L)
-                isPaused = !exoPlayer.isPlaying
+                currentPosMs = vlcPlayer.time.coerceAtLeast(0L)
+                totalDurMs = vlcPlayer.length.coerceAtLeast(0L)
+                isPaused = !vlcPlayer.isPlaying
                 delay(500)
             }
         }
 
         LaunchedEffect(showOsd, currentStreamUrl, showTrackDialog, isPaused) {
-            if (showOsd && !showTrackDialog && !isPaused) {
-                delay(if (isCurrentVod) 4500 else 2500)
+            if (showOsd && isCurrentVod && !showTrackDialog && !isPaused) {
+                delay(4500)
                 showOsd = false
             }
         }
 
         LaunchedEffect(showOsd, isCurrentVod) {
-            if (showOsd && isCurrentVod && !showTrackDialog) {
+            if (showOsd && !showTrackDialog) {
                 try {
-                    delay(120)
-                    playPauseFocus.requestFocus()
+                    delay(150)
+                    if (isCurrentVod) {
+                        playPauseFocus.requestFocus()
+                    } else {
+                        channelListFocus.requestFocus()
+                    }
                 } catch (_: Exception) {}
             }
         }
@@ -439,35 +439,26 @@ fun TvLibreAndroidTvApp() {
         ) {
             AndroidView(
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        player = exoPlayer
-                        useController = false
+                    VLCVideoLayout(ctx).apply {
                         isFocusable = false
                         isFocusableInTouchMode = false
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            defaultFocusHighlightEnabled = false
-                        }
-                        layoutParams = FrameLayout.LayoutParams(
-                            FrameLayout.LayoutParams.MATCH_PARENT,
-                            FrameLayout.LayoutParams.MATCH_PARENT
-                        )
+                        vlcPlayer.attachViews(this, null, false, false)
+                    }
+                },
+                update = { layout ->
+                    if (!vlcPlayer.vlcVout.areViewsAttached()) {
+                        vlcPlayer.attachViews(layout, null, false, false)
                     }
                 },
                 modifier = Modifier.fillMaxSize()
             )
 
-            if (!isCurrentVod || !showOsd) {
+            if (!showOsd) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .focusable()
-                        .clickable {
-                            if (!isCurrentVod) {
-                                showOsd = !showOsd
-                            } else {
-                                showOsd = true
-                            }
-                        }
+                        .clickable { showOsd = true }
                 )
             }
 
@@ -496,8 +487,10 @@ fun TvLibreAndroidTvApp() {
                             itemsIndexed(quickList) { idx, ch ->
                                 val isCurrent = ch.streamUrl == currentStreamUrl
                                 var itemFocused by remember { mutableStateOf(false) }
+                                val shouldRequestInitialFocus = isCurrent || (idx == 0 && quickList.none { it.streamUrl == currentStreamUrl })
                                 Row(
                                     modifier = Modifier
+                                        .then(if (shouldRequestInitialFocus) Modifier.focusRequester(channelListFocus) else Modifier)
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(
@@ -575,16 +568,16 @@ fun TvLibreAndroidTvApp() {
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                 TvFocusButton("⏪ -15s", CardFocus) {
                                     showOsd = true
-                                    exoPlayer.seekTo((exoPlayer.currentPosition - 15000L).coerceAtLeast(0L))
+                                    vlcPlayer.time = (vlcPlayer.time - 15000L).coerceAtLeast(0L)
                                 }
                                 Box(modifier = Modifier.focusRequester(playPauseFocus)) {
                                     TvFocusButton(if (isPaused) "▶ Reanudar" else "⏸ Pausar", AccentCyan) {
                                         showOsd = true
-                                        if (exoPlayer.isPlaying) {
-                                            exoPlayer.pause()
+                                        if (vlcPlayer.isPlaying) {
+                                            vlcPlayer.pause()
                                             isPaused = true
                                         } else {
-                                            exoPlayer.play()
+                                            vlcPlayer.play()
                                             isPaused = false
                                         }
                                     }
@@ -592,7 +585,7 @@ fun TvLibreAndroidTvApp() {
                                 TvFocusButton("⏩ +15s", CardFocus) {
                                     showOsd = true
                                     val maxPos = if (totalDurMs > 0L) totalDurMs else Long.MAX_VALUE
-                                    exoPlayer.seekTo((exoPlayer.currentPosition + 15000L).coerceAtMost(maxPos))
+                                    vlcPlayer.time = (vlcPlayer.time + 15000L).coerceAtMost(maxPos)
                                 }
                             }
 
@@ -606,9 +599,9 @@ fun TvLibreAndroidTvApp() {
             }
         }
 
-        // Menú funcional de Subtítulos, Audio (Español Latino / Original) y Resolución
         if (showTrackDialog) {
-            val tracks = exoPlayer.currentTracks
+            val spuTracks = vlcPlayer.spuTracks ?: emptyArray()
+            val audioTracks = vlcPlayer.audioTracks ?: emptyArray()
             val firstOptionFocus = remember { FocusRequester() }
 
             LaunchedEffect(Unit) {
@@ -618,145 +611,62 @@ fun TvLibreAndroidTvApp() {
                 } catch (_: Exception) {}
             }
 
-            val subtitleOptions = remember(tracks) {
-                val list = mutableListOf(TrackOption("Desactivar subtítulos", null, -1, isOffOption = true))
-                var idx = 1
-                for (group in tracks.groups) {
-                    if (group.type == C.TRACK_TYPE_TEXT) {
-                        for (i in 0 until group.length) {
-                            val fmt = group.getTrackFormat(i)
-                            val rawLang = (fmt.language ?: "").lowercase()
-                            val friendly = when {
-                                "es" in rawLang || "spa" in rawLang -> "Español"
-                                "en" in rawLang || "eng" in rawLang -> "Inglés"
-                                rawLang.isNotEmpty() -> rawLang.uppercase()
-                                else -> "Subtítulo $idx"
-                            }
-                            val label = if (!fmt.label.isNullOrBlank()) "${fmt.label} ($friendly)" else friendly
-                            list.add(TrackOption(label, group, i))
-                            idx++
-                        }
-                    }
-                }
-                list
-            }
-
-            val audioOptions = remember(tracks) {
-                val list = mutableListOf<TrackOption>()
-                var idx = 1
-                for (group in tracks.groups) {
-                    if (group.type == C.TRACK_TYPE_AUDIO) {
-                        for (i in 0 until group.length) {
-                            val fmt = group.getTrackFormat(i)
-                            val rawLang = (fmt.language ?: "").lowercase()
-                            val friendly = when {
-                                "es" in rawLang || "spa" in rawLang || "lat" in rawLang -> "Español Latino"
-                                "en" in rawLang || "eng" in rawLang -> "Inglés / Original"
-                                rawLang.isNotEmpty() -> rawLang.uppercase()
-                                else -> "Audio $idx"
-                            }
-                            val label = if (!fmt.label.isNullOrBlank()) "${fmt.label} ($friendly)" else friendly
-                            list.add(TrackOption(label, group, i))
-                            idx++
-                        }
-                    }
-                }
-                list
-            }
-
-            val videoOptions = remember(tracks) {
-                val list = mutableListOf(TrackOption("Automática (HD / FHD)", null, -1, isOffOption = true))
-                for (group in tracks.groups) {
-                    if (group.type == C.TRACK_TYPE_VIDEO) {
-                        for (i in 0 until group.length) {
-                            val fmt = group.getTrackFormat(i)
-                            if (fmt.height > 0) {
-                                list.add(TrackOption("${fmt.height}p", group, i))
-                            }
-                        }
-                    }
-                }
-                list
-            }
-
             Dialog(onDismissRequest = { showTrackDialog = false }) {
                 Column(
                     modifier = Modifier
-                        .width(600.dp)
+                        .width(560.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(PanelSlate)
-                        .border(2.dp, AccentCyan, RoundedCornerShape(16.dp))
-                        .padding(22.dp),
+                        .border(1.dp, AccentCyan.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                        .padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("Subtítulos, Audio y Calidad", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 19.sp)
+                    Text("Opciones de Reproducción (VLC)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
 
                     Text("Subtítulos:", color = AccentCyan, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        itemsIndexed(subtitleOptions) { index, opt ->
-                            Box(modifier = if (index == 0) Modifier.focusRequester(firstOptionFocus) else Modifier) {
-                                TvFocusButton(opt.label, CardFocus) {
-                                    val builder = exoPlayer.trackSelectionParameters.buildUpon()
-                                    if (opt.isOffOption) {
-                                        builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                                    } else if (opt.group != null) {
-                                        builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                        builder.setOverrideForType(TrackSelectionOverride(opt.group.mediaTrackGroup, opt.trackIndex))
-                                    }
-                                    exoPlayer.trackSelectionParameters = builder.build()
+                        item {
+                            Box(modifier = Modifier.focusRequester(firstOptionFocus)) {
+                                TvFocusButton("Desactivados", CardFocus) {
+                                    vlcPlayer.setSpuTrack(-1)
                                     showTrackDialog = false
                                 }
                             }
                         }
-                    }
-
-                    Text("Audio / Idioma:", color = AccentCyan, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    if (audioOptions.isEmpty()) {
-                        Text("Pista única integrada en este video", color = Color.Gray, fontSize = 12.sp)
-                    } else {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(audioOptions) { opt ->
-                                TvFocusButton(opt.label, CardFocus) {
-                                    if (opt.group != null) {
-                                        val builder = exoPlayer.trackSelectionParameters.buildUpon()
-                                        builder.setOverrideForType(TrackSelectionOverride(opt.group.mediaTrackGroup, opt.trackIndex))
-                                        exoPlayer.trackSelectionParameters = builder.build()
-                                    }
-                                    showTrackDialog = false
-                                }
-                            }
-                        }
-                    }
-
-                    Text("Resolución:", color = AccentCyan, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(videoOptions) { opt ->
-                            TvFocusButton(opt.label, CardFocus) {
-                                val builder = exoPlayer.trackSelectionParameters.buildUpon()
-                                if (opt.isOffOption) {
-                                    builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                                } else if (opt.group != null) {
-                                    builder.setOverrideForType(TrackSelectionOverride(opt.group.mediaTrackGroup, opt.trackIndex))
-                                }
-                                exoPlayer.trackSelectionParameters = builder.build()
+                        items(spuTracks.filter { it.id != -1 }) { tr ->
+                            TvFocusButton(tr.name ?: "Sub ${tr.id}", CardFocus) {
+                                vlcPlayer.setSpuTrack(tr.id)
                                 showTrackDialog = false
                             }
                         }
                     }
 
-                    TvFocusButton("Cerrar (Atrás)", AccentOrange) { showTrackDialog = false }
+                    Text("Idioma de Audio:", color = AccentCyan, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    if (audioTracks.isEmpty()) {
+                        Text("Pista de audio única en esta transmisión", color = Color.LightGray, fontSize = 12.sp)
+                    } else {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(audioTracks.filter { it.id != -1 }) { tr ->
+                                TvFocusButton(tr.name ?: "Audio ${tr.id}", CardFocus) {
+                                    vlcPlayer.setAudioTrack(tr.id)
+                                    showTrackDialog = false
+                                }
+                            }
+                        }
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TvFocusButton("Cerrar", AccentPink) { showTrackDialog = false }
+                    }
                 }
             }
         }
-        return
     }
 
-
-    LaunchedEffect(currentStreamUrl) {
+        LaunchedEffect(currentStreamUrl) {
         if (currentStreamUrl.isBlank()) return@LaunchedEffect
         kotlinx.coroutines.delay(7000L)
-        val state = exoPlayer.playbackState
-        if (state != Player.STATE_READY || !exoPlayer.isPlaying) {
+        if (!vlcPlayer.isPlaying) {
             val baseName = currentStreamTitle.replace(Regex("\\([^)]*\\)|\\[[^\\]]*\\]"), "").trim().lowercase()
             val alt = channels.firstOrNull { ch ->
                 ch.streamUrl !in triedUrlsForCurrent &&
@@ -981,7 +891,18 @@ fun TvLibreAndroidTvApp() {
                         Column(modifier = Modifier.weight(0.64f).fillMaxHeight()) {
                             Box(modifier = Modifier.weight(1f).fillMaxWidth().background(Color.Black)) {
                                 AndroidView(
-                                    factory = { ctx -> PlayerView(ctx).apply { player = exoPlayer; useController = false; isFocusable = false; isFocusableInTouchMode = false } },
+                                    factory = { ctx ->
+                                        VLCVideoLayout(ctx).apply {
+                                            isFocusable = false
+                                            isFocusableInTouchMode = false
+                                            vlcPlayer.attachViews(this, null, false, false)
+                                        }
+                                    },
+                                    update = { layout ->
+                                        if (!vlcPlayer.vlcVout.areViewsAttached()) {
+                                            vlcPlayer.attachViews(layout, null, false, false)
+                                        }
+                                    },
                                     modifier = Modifier.fillMaxSize()
                                 )
                                 streamOfflineMessage?.let { msg ->
