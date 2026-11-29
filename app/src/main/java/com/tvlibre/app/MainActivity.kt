@@ -68,9 +68,7 @@ private val AccentPurple = Color(0xFF7C3AED)
 private val AccentPink = Color(0xFFEC4899)
 private val AccentOrange = Color(0xFFFF5722)
 
-data class TrackOption(
     val label: String,
-    val group: Tracks.Group?,
     val trackIndex: Int,
     val isOffOption: Boolean = false
 )
