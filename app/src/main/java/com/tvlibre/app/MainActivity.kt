@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -53,6 +54,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -235,32 +238,33 @@ fun TvLibreAndroidTvApp() {
 
     val libVlc = remember {
         val options = arrayListOf(
-            "--network-caching=8000",
-            "--live-caching=8000",
-            "--file-caching=8000",
-            "--sout-mux-caching=4000",
-            "--clock-jitter=500",
-            "--clock-synchro=1",
+            "--network-caching=3500",
+            "--live-caching=3500",
+            "--file-caching=3500",
             "--http-reconnect",
             "--http-continuous",
-            "--http-user-agent=VLC/3.0.20 LibVLC/3.0.20",
-            "--codec=mediacodec_ndk,all"
+            "--http-user-agent=VLC/3.0.20 LibVLC/3.0.20"
         )
         LibVLC(context, options)
     }
 
+    val playerMutex = remember { Mutex() }
     val vlcPlayer = remember {
         MediaPlayer(libVlc)
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            try {
-                vlcPlayer.stop()
-                vlcPlayer.detachViews()
-                vlcPlayer.release()
-                libVlc.release()
-            } catch (_: Exception) {}
+            scope.launch(Dispatchers.IO) {
+                playerMutex.withLock {
+                    try {
+                        vlcPlayer.stop()
+                        vlcPlayer.detachViews()
+                        vlcPlayer.release()
+                        libVlc.release()
+                    } catch (_: Exception) {}
+                }
+            }
         }
     }
 
@@ -288,22 +292,30 @@ fun TvLibreAndroidTvApp() {
         if (resetTried) triedUrlsForCurrent = setOf(url)
 
         val effectiveUa = userAgent.ifBlank { "VLC/3.0.20 LibVLC/3.0.20" }
-        try {
-            vlcPlayer.stop()
-            val media = Media(libVlc, Uri.parse(url)).apply {
-                setHWDecoderEnabled(true, false)
-                addOption(":network-caching=8000")
-                addOption(":http-user-agent=$effectiveUa")
-                addOption(":http-reconnect")
-                if (referer.isNotBlank()) {
-                    addOption(":http-referrer=$referer")
+        scope.launch(Dispatchers.IO) {
+            playerMutex.withLock {
+                try {
+                    vlcPlayer.stop()
+                    val media = Media(libVlc, Uri.parse(url)).apply {
+                        setHWDecoderEnabled(true, false)
+                        addOption(":network-caching=3500")
+                        addOption(":live-caching=3500")
+                        addOption(":http-user-agent=$effectiveUa")
+                        addOption(":http-reconnect")
+                        addOption(":http-continuous")
+                        if (referer.isNotBlank()) {
+                            addOption(":http-referrer=$referer")
+                        }
+                    }
+                    vlcPlayer.media = media
+                    media.release()
+                    vlcPlayer.play()
+                } catch (_: Exception) {
+                    withContext(Dispatchers.Main) {
+                        streamOfflineMessage = "Error al abrir transmisión"
+                    }
                 }
             }
-            vlcPlayer.media = media
-            media.release()
-            vlcPlayer.play()
-        } catch (_: Exception) {
-            streamOfflineMessage = "Error al abrir transmisión"
         }
     }
 
@@ -347,6 +359,16 @@ fun TvLibreAndroidTvApp() {
                         allCh.add(ch)
                         parseMatchFromChannel(ch)?.let { allMat.add(it) }
                     }
+                }
+            } catch (_: Exception) {}
+
+            try {
+                val peruParsed = parseUniversalSource("https://iptv-org.github.io/iptv/countries/pe.m3u", "Perú")
+                peruParsed.channels.forEach { rawCh ->
+                    val catFixed = classifyTvCategory(rawCh.title, rawCh.category, true)
+                    val ch = rawCh.copy(category = catFixed, isCustomList = false, rawGroup = "Perú")
+                    allCh.add(ch)
+                    parseMatchFromChannel(ch)?.let { allMat.add(it) }
                 }
             } catch (_: Exception) {}
 
@@ -416,13 +438,17 @@ fun TvLibreAndroidTvApp() {
             }
         }
 
+        val drawerListState = rememberLazyListState()
         LaunchedEffect(showOsd, isCurrentVod) {
             if (showOsd && !showTrackDialog) {
                 try {
-                    delay(150)
                     if (isCurrentVod) {
+                        delay(150)
                         playPauseFocus.requestFocus()
                     } else {
+                        val activeIdx = channels.indexOfFirst { it.streamUrl == currentStreamUrl }.coerceAtLeast(0)
+                        drawerListState.scrollToItem(activeIdx)
+                        delay(150)
                         channelListFocus.requestFocus()
                     }
                 } catch (_: Exception) {}
@@ -440,11 +466,6 @@ fun TvLibreAndroidTvApp() {
                         isFocusable = false
                         isFocusableInTouchMode = false
                         vlcPlayer.attachViews(this, null, false, false)
-                    }
-                },
-                update = { layout ->
-                    if (!vlcPlayer.vlcVout.areViewsAttached()) {
-                        vlcPlayer.attachViews(layout, null, false, false)
                     }
                 },
                 modifier = Modifier.fillMaxSize()
@@ -478,6 +499,7 @@ fun TvLibreAndroidTvApp() {
                         Text("CANALES (${quickList.size})", color = AccentCyan, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                         Text("OK: Cambiar • Atrás: Cerrar panel", color = Color.LightGray, fontSize = 11.sp)
                         LazyColumn(
+                            state = drawerListState,
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
