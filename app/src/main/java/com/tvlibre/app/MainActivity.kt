@@ -1,10 +1,11 @@
 package com.tvlibre.app
 
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.ViewGroup
 import android.view.WindowManager
-import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -15,13 +16,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -29,8 +30,6 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.layout.ContentScale
-import coil.compose.AsyncImage
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -38,6 +37,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,24 +45,35 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
-import android.net.Uri
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.util.VLCVideoLayout
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import org.json.JSONArray
-import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-// Paleta Pizarra Índigo Profundo + Banner Degradado
 private val BgIndigoDeep = Color(0xFF090D18)
 private val PanelSlate = Color(0xFF141B33)
 private val CardFocus = Color(0xFF1E293B)
@@ -70,7 +81,6 @@ private val AccentCyan = Color(0xFF06B6D4)
 private val AccentPurple = Color(0xFF7C3AED)
 private val AccentPink = Color(0xFFEC4899)
 private val AccentOrange = Color(0xFFFF5722)
-
 
 fun isAdultContent(title: String, category: String): Boolean {
     val combined = "$title $category".lowercase()
@@ -83,7 +93,6 @@ fun isSportsChannel(title: String, category: String): Boolean {
     val keywords = listOf("deporte", "sport", "espn", "fox sport", "tnt sport", "tyc", "directv", "dsports", "gol", "liga", "futbol", "fútbol", "bein", "dazn", "nba", "ufc", "f1", "formula 1", "claro sport", "movistar deporte", "l1 max", "liga 1")
     return keywords.any { it in combined }
 }
-
 
 fun resolveChannelLogo(title: String, rawLogo: String): String {
     if (rawLogo.startsWith("http")) return rawLogo
@@ -107,13 +116,13 @@ fun resolveChannelLogo(title: String, rawLogo: String): String {
 }
 
 val BadgePalette = listOf(
-    Color(0xFFF59E0B), // Ámbar / Naranja (como AT)
-    Color(0xFF10B981), // Esmeralda / Verde (como AS)
-    Color(0xFF3B82F6), // Azul brillante
-    Color(0xFF8B5CF6), // Violeta
-    Color(0xFFEC4899), // Rosa / Magenta
-    Color(0xFF06B6D4), // Cian
-    Color(0xFFEF4444)  // Coral / Rojo
+    Color(0xFFF59E0B),
+    Color(0xFF10B981),
+    Color(0xFF3B82F6),
+    Color(0xFF8B5CF6),
+    Color(0xFFEC4899),
+    Color(0xFF06B6D4),
+    Color(0xFFEF4444)
 )
 
 @Composable
@@ -169,6 +178,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(UnstableApi::class)
 @Composable
 fun TvLibreAndroidTvApp() {
     val context = LocalContext.current
@@ -185,7 +195,6 @@ fun TvLibreAndroidTvApp() {
     var isCurrentVod by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("Cargando catálogo...") }
 
-    // Control Parental (PIN de 4 dígitos)
     var parentalPin by remember { mutableStateOf(prefs.getString("parental_pin", "") ?: "") }
     var pendingLockedAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
@@ -210,6 +219,8 @@ fun TvLibreAndroidTvApp() {
 
     var currentStreamUrl by remember { mutableStateOf("") }
     var currentStreamTitle by remember { mutableStateOf("Selecciona un canal o evento") }
+    var currentUserAgent by remember { mutableStateOf("") }
+    var currentReferer by remember { mutableStateOf("") }
     var streamOfflineMessage by remember { mutableStateOf<String?>(null) }
     var triedUrlsForCurrent by remember { mutableStateOf(setOf<String>()) }
     var hiddenChannelUrls by remember {
@@ -236,25 +247,120 @@ fun TvLibreAndroidTvApp() {
         }
     }
 
+    // MOTOR 1: Media3 ExoPlayer (Arranque instantáneo, cero parpadeo)
+    val exoPlayer = remember {
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(20000, 60000, 2500, 4000)
+            .build()
+        ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
+            .build()
+    }
+
+    // MOTOR 2: LibVLC con salida de audio OpenSLES para Dolby AC-3 / E-AC-3 / MPEG-2
     val libVlc = remember {
-        val options = arrayListOf(
-            "--network-caching=3500",
-            "--live-caching=3500",
-            "--file-caching=3500",
-            "--http-reconnect",
-            "--http-continuous",
-            "--http-user-agent=VLC/3.0.20 LibVLC/3.0.20"
+        LibVLC(
+            context,
+            arrayListOf(
+                "--network-caching=3000",
+                "--live-caching=3000",
+                "--file-caching=3000",
+                "--http-reconnect",
+                "--http-continuous",
+                "--http-forward-cookies",
+                "--aout=opensles",
+                "--http-user-agent=VLC/3.0.20 LibVLC/3.0.20"
+            )
         )
-        LibVLC(context, options)
     }
 
     val playerMutex = remember { Mutex() }
-    val vlcPlayer = remember {
-        MediaPlayer(libVlc)
+    val vlcPlayer = remember { MediaPlayer(libVlc) }
+    var useFallbackVlc by remember { mutableStateOf(false) }
+    var exoHasRenderedFrame by remember { mutableStateOf(false) }
+
+    suspend fun startVlcFallbackTv(url: String, ua: String, ref: String) {
+        if (useFallbackVlc) return
+        withContext(Dispatchers.Main) {
+            try { exoPlayer.stop() } catch (_: Exception) {}
+            useFallbackVlc = true
+        }
+        withContext(Dispatchers.IO) {
+            playerMutex.withLock {
+                try {
+                    vlcPlayer.stop()
+                    val effectiveUa = ua.ifBlank { "VLC/3.0.20 LibVLC/3.0.20" }
+                    val media = Media(libVlc, Uri.parse(url)).apply {
+                        setHWDecoderEnabled(true, false)
+                        addOption(":network-caching=3000")
+                        addOption(":live-caching=3000")
+                        addOption(":http-user-agent=$effectiveUa")
+                        addOption(":http-reconnect")
+                        addOption(":http-continuous")
+                        if (ref.isNotBlank()) {
+                            addOption(":http-referrer=$ref")
+                        }
+                    }
+                    vlcPlayer.media = media
+                    media.release()
+                    vlcPlayer.volume = 100
+                    vlcPlayer.play()
+                } catch (_: Exception) {
+                    withContext(Dispatchers.Main) {
+                        streamOfflineMessage = "Error al abrir transmisión"
+                    }
+                }
+            }
+        }
+    }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                if (!useFallbackVlc) {
+                    exoHasRenderedFrame = true
+                    streamOfflineMessage = null
+                }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                if (useFallbackVlc) return
+                var hasAnyAudioTrack = false
+                var hasSupportedAudioTrack = false
+                for (group in tracks.groups) {
+                    if (group.type == C.TRACK_TYPE_AUDIO) {
+                        hasAnyAudioTrack = true
+                        for (i in 0 until group.length) {
+                            if (group.isTrackSupported(i)) {
+                                hasSupportedAudioTrack = true
+                                break
+                            }
+                        }
+                    }
+                }
+                if (hasAnyAudioTrack && !hasSupportedAudioTrack) {
+                    scope.launch { startVlcFallbackTv(currentStreamUrl, currentUserAgent, currentReferer) }
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (!useFallbackVlc) {
+                    scope.launch { startVlcFallbackTv(currentStreamUrl, currentUserAgent, currentReferer) }
+                }
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+        }
     }
 
     DisposableEffect(Unit) {
         onDispose {
+            try {
+                exoPlayer.stop()
+                exoPlayer.release()
+            } catch (_: Exception) {}
             scope.launch(Dispatchers.IO) {
                 playerMutex.withLock {
                     try {
@@ -288,46 +394,72 @@ fun TvLibreAndroidTvApp() {
         if (url.isBlank()) return
         currentStreamUrl = url
         currentStreamTitle = title
+        currentUserAgent = userAgent
+        currentReferer = referer
+        isCurrentVod = isVod
+        if (openFullscreen) isFullscreen = true
         streamOfflineMessage = null
+        useFallbackVlc = false
+        exoHasRenderedFrame = false
         if (resetTried) triedUrlsForCurrent = setOf(url)
 
-        val effectiveUa = userAgent.ifBlank { "VLC/3.0.20 LibVLC/3.0.20" }
+        if (!isVod) {
+            prefs.edit().putString("last_live_url", url).apply()
+        }
+
         scope.launch(Dispatchers.IO) {
             playerMutex.withLock {
                 try {
-                    vlcPlayer.stop()
-                    val media = Media(libVlc, Uri.parse(url)).apply {
-                        setHWDecoderEnabled(true, false)
-                        addOption(":network-caching=3500")
-                        addOption(":live-caching=3500")
-                        addOption(":http-user-agent=$effectiveUa")
-                        addOption(":http-reconnect")
-                        addOption(":http-continuous")
-                        if (referer.isNotBlank()) {
-                            addOption(":http-referrer=$referer")
-                        }
-                    }
-                    vlcPlayer.media = media
-                    media.release()
-                    vlcPlayer.play()
-                } catch (_: Exception) {
-                    withContext(Dispatchers.Main) {
-                        streamOfflineMessage = "Error al abrir transmisión"
-                    }
-                }
+                    if (vlcPlayer.isPlaying) vlcPlayer.stop()
+                } catch (_: Exception) {}
             }
+        }
+
+        try {
+            val effectiveUa = userAgent.ifBlank { "VLC/3.0.20 LibVLC/3.0.20" }
+            val headers = mutableMapOf<String, String>()
+            if (referer.isNotBlank()) {
+                headers["Referer"] = referer
+            }
+            val httpFactory = DefaultHttpDataSource.Factory()
+                .setUserAgent(effectiveUa)
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(8000)
+                .setReadTimeoutMs(8000)
+                .setDefaultRequestProperties(headers)
+
+            val mediaItem = MediaItem.fromUri(url)
+            val isDirectProgressive = isVod || listOf(".mp4", ".mkv", ".avi", ".mp3", ".aac").any {
+                url.contains(it, ignoreCase = true)
+            }
+            val mediaSource = if (isDirectProgressive) {
+                DefaultMediaSourceFactory(httpFactory).createMediaSource(mediaItem)
+            } else {
+                HlsMediaSource.Factory(httpFactory)
+                    .setAllowChunklessPreparation(false)
+                    .createMediaSource(mediaItem)
+            }
+
+            exoPlayer.stop()
+            exoPlayer.setMediaSource(mediaSource)
+            exoPlayer.prepare()
+            exoPlayer.volume = 1.0f
+            exoPlayer.playWhenReady = true
+        } catch (_: Exception) {
+            scope.launch { startVlcFallbackTv(url, userAgent, referer) }
         }
     }
 
-        fun toggleFavorite(url: String) {
+    fun toggleFavorite(url: String) {
         val updated = favoriteUrls.toMutableSet()
         if (url in updated) updated.remove(url) else updated.add(url)
         favoriteUrls = updated
         prefs.edit().putStringSet("fav_urls", updated).apply()
     }
 
+    // Carga unificada desde listas M3U vivas auto-actualizables
     suspend fun reloadAllData(sourcesList: List<String> = savedSources) {
-        statusText = "Sincronizando..."
+        statusText = "Sincronizando M3U..."
         withContext(Dispatchers.IO) {
             val allCh = mutableListOf<TvChannel>()
             val allMov = mutableListOf<VodItem>()
@@ -345,30 +477,30 @@ fun TvLibreAndroidTvApp() {
             }
 
             try {
-                val baseJson = fetchUrlSmart("https://raw.githubusercontent.com/pabloch-ayal/tv-libre-apk/main/catalogo.json")
-                val arr = JSONArray(baseJson)
-                for (i in 0 until arr.length()) {
-                    val o = arr.getJSONObject(i)
-                    val t = o.getString("title")
-                    val c = o.optString("category", "General")
-                    val u = o.getString("streamUrl")
-                    val type = o.optString("type", "TV")
-                    if (type != "VOD") {
-                        val catFixed = classifyTvCategory(t, c, c.contains("Peru", true) || getNationalPriorityIndex(t) < 200)
-                        val ch = TvChannel(id = "base_$i", title = t, category = catFixed, streamUrl = u, isCustomList = false, rawGroup = c)
-                        allCh.add(ch)
-                        parseMatchFromChannel(ch)?.let { allMat.add(it) }
-                    }
-                }
-            } catch (_: Exception) {}
-
-            try {
                 val peruParsed = parseUniversalSource("https://iptv-org.github.io/iptv/countries/pe.m3u", "Perú")
                 peruParsed.channels.forEach { rawCh ->
                     val catFixed = classifyTvCategory(rawCh.title, rawCh.category, true)
                     val ch = rawCh.copy(category = catFixed, isCustomList = false, rawGroup = "Perú")
                     allCh.add(ch)
                     parseMatchFromChannel(ch)?.let { allMat.add(it) }
+                }
+            } catch (_: Exception) {}
+
+            try {
+                val plutoParsed = parseUniversalSource("https://i.mjh.nz/PlutoTV/es.m3u8", "Pluto TV")
+                plutoParsed.channels.forEach { rawCh ->
+                    val catFixed = classifyTvCategory(rawCh.title, rawCh.category, false)
+                    val ch = rawCh.copy(category = "$catFixed • Pluto TV", isCustomList = false, rawGroup = "Pluto TV")
+                    allCh.add(ch)
+                }
+            } catch (_: Exception) {}
+
+            try {
+                val plexParsed = parseUniversalSource("https://i.mjh.nz/Plex/es.m3u8", "Plex TV")
+                plexParsed.channels.forEach { rawCh ->
+                    val catFixed = classifyTvCategory(rawCh.title, rawCh.category, false)
+                    val ch = rawCh.copy(category = "$catFixed • Plex TV", isCustomList = false, rawGroup = "Plex TV")
+                    allCh.add(ch)
                 }
             } catch (_: Exception) {}
 
@@ -399,6 +531,39 @@ fun TvLibreAndroidTvApp() {
         reloadAllData()
     }
 
+    // Watchdog unificado: 4.5s para detectar canal sin audio o sin imagen en ExoPlayer -> salta a LibVLC;
+    // y a los 9s busca canal alternativo si tampoco responde en LibVLC
+    LaunchedEffect(currentStreamUrl) {
+        if (currentStreamUrl.isBlank()) return@LaunchedEffect
+        val watchedUrl = currentStreamUrl
+        delay(4500L)
+        if (currentStreamUrl == watchedUrl && !useFallbackVlc) {
+            if (!exoHasRenderedFrame || exoPlayer.audioFormat == null) {
+                startVlcFallbackTv(watchedUrl, currentUserAgent, currentReferer)
+            }
+        }
+        delay(4500L)
+        if (currentStreamUrl == watchedUrl) {
+            val isActuallyPlaying = if (useFallbackVlc) vlcPlayer.isPlaying else exoPlayer.isPlaying
+            if (!isActuallyPlaying) {
+                val baseName = currentStreamTitle.replace(Regex("\\([^)]*\\)|\\[[^\\]]*\\]"), "").trim().lowercase()
+                val alt = channels.firstOrNull { ch ->
+                    ch.streamUrl !in triedUrlsForCurrent &&
+                    ch.streamUrl !in hiddenChannelUrls &&
+                    ch.title.replace(Regex("\\([^)]*\\)|\\[[^\\]]*\\]"), "").trim().lowercase() == baseName
+                }
+                if (alt != null) {
+                    triedUrlsForCurrent = triedUrlsForCurrent + alt.streamUrl
+                    playStream(alt.streamUrl, alt.title, isFullscreen, false, alt.userAgent, alt.referer, resetTried = false)
+                } else {
+                    streamOfflineMessage = "Señal no disponible o bloqueada por región/servidor"
+                }
+            } else {
+                streamOfflineMessage = null
+            }
+        }
+    }
+
     BackHandler(enabled = showTrackDialog || pendingLockedAction != null || showPinSetupDialog || isFullscreen || selectedVodDetail != null || showSearchBar) {
         when {
             showTrackDialog -> showTrackDialog = false
@@ -413,7 +578,7 @@ fun TvLibreAndroidTvApp() {
         }
     }
 
-    // 1. MODO PANTALLA COMPLETA: TV EN VIVO 100% LIMPIA vs PELÍCULA/SERIE CON BARRA DE PROGRESO Y CONTROLES VOD
+    // 1. MODO PANTALLA COMPLETA
     if (isFullscreen) {
         var showOsd by remember { mutableStateOf(true) }
         var isPaused by remember { mutableStateOf(false) }
@@ -422,11 +587,17 @@ fun TvLibreAndroidTvApp() {
         val playPauseFocus = remember { FocusRequester() }
         val channelListFocus = remember { FocusRequester() }
 
-        LaunchedEffect(isFullscreen, isCurrentVod) {
+        LaunchedEffect(isFullscreen, isCurrentVod, useFallbackVlc) {
             while (isFullscreen) {
-                currentPosMs = vlcPlayer.time.coerceAtLeast(0L)
-                totalDurMs = vlcPlayer.length.coerceAtLeast(0L)
-                isPaused = !vlcPlayer.isPlaying
+                if (useFallbackVlc) {
+                    currentPosMs = vlcPlayer.time.coerceAtLeast(0L)
+                    totalDurMs = vlcPlayer.length.coerceAtLeast(0L)
+                    isPaused = !vlcPlayer.isPlaying
+                } else {
+                    currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    totalDurMs = exoPlayer.duration.coerceAtLeast(0L)
+                    isPaused = !exoPlayer.isPlaying
+                }
                 delay(500)
             }
         }
@@ -460,16 +631,37 @@ fun TvLibreAndroidTvApp() {
                 .fillMaxSize()
                 .background(Color.Black)
         ) {
-            AndroidView(
-                factory = { ctx ->
-                    VLCVideoLayout(ctx).apply {
-                        isFocusable = false
-                        isFocusableInTouchMode = false
-                        vlcPlayer.attachViews(this, null, false, false)
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
+            if (!useFallbackVlc) {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            player = exoPlayer
+                            useController = false
+                            isFocusable = false
+                            isFocusableInTouchMode = false
+                            setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                            setKeepContentOnPlayerReset(true)
+                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                AndroidView(
+                    factory = { ctx ->
+                        VLCVideoLayout(ctx).apply {
+                            isFocusable = false
+                            isFocusableInTouchMode = false
+                            vlcPlayer.attachViews(this, null, false, false)
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
 
             if (!showOsd) {
                 Box(
@@ -481,74 +673,73 @@ fun TvLibreAndroidTvApp() {
             }
 
             if (showOsd) {
-            if (!isCurrentVod) {
-                val quickList = remember(channels, activeSection, currentStreamUrl) {
-                    val base = if (activeSection == "DEPORTES") channels.filter { isSportsChannel(it.title, it.category) }
-                    else channels.filter { !it.isCustomList }
-                    base.ifEmpty { channels }
-                }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .fillMaxHeight()
-                        .width(340.dp)
-                        .background(Color.Black.copy(alpha = 0.78f))
-                        .padding(horizontal = 16.dp, vertical = 20.dp)
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("CANALES (${quickList.size})", color = AccentCyan, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                        Text("OK: Cambiar • Atrás: Cerrar panel", color = Color.LightGray, fontSize = 11.sp)
-                        LazyColumn(
-                            state = drawerListState,
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            itemsIndexed(quickList) { idx, ch ->
-                                val isCurrent = ch.streamUrl == currentStreamUrl
-                                var itemFocused by remember { mutableStateOf(false) }
-                                val shouldRequestInitialFocus = isCurrent || (idx == 0 && quickList.none { it.streamUrl == currentStreamUrl })
-                                Row(
-                                    modifier = Modifier
-                                        .then(if (shouldRequestInitialFocus) Modifier.focusRequester(channelListFocus) else Modifier)
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(
-                                            when {
-                                                itemFocused -> AccentCyan.copy(alpha = 0.35f)
-                                                isCurrent -> AccentPurple.copy(alpha = 0.35f)
-                                                else -> Color.White.copy(alpha = 0.08f)
+                if (!isCurrentVod) {
+                    val quickList = remember(channels, activeSection, currentStreamUrl) {
+                        val base = if (activeSection == "DEPORTES") channels.filter { isSportsChannel(it.title, it.category) }
+                        else channels.filter { !it.isCustomList }
+                        base.ifEmpty { channels }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .fillMaxHeight()
+                            .width(340.dp)
+                            .background(Color.Black.copy(alpha = 0.78f))
+                            .padding(horizontal = 16.dp, vertical = 20.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("CANALES (${quickList.size})", color = AccentCyan, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Text("OK: Cambiar • Atrás: Cerrar panel", color = Color.LightGray, fontSize = 11.sp)
+                            LazyColumn(
+                                state = drawerListState,
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                itemsIndexed(quickList) { idx, ch ->
+                                    val isCurrent = ch.streamUrl == currentStreamUrl
+                                    var itemFocused by remember { mutableStateOf(false) }
+                                    val shouldRequestInitialFocus = isCurrent || (idx == 0 && quickList.none { it.streamUrl == currentStreamUrl })
+                                    Row(
+                                        modifier = Modifier
+                                            .then(if (shouldRequestInitialFocus) Modifier.focusRequester(channelListFocus) else Modifier)
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(
+                                                when {
+                                                    itemFocused -> AccentCyan.copy(alpha = 0.35f)
+                                                    isCurrent -> AccentPurple.copy(alpha = 0.35f)
+                                                    else -> Color.White.copy(alpha = 0.08f)
+                                                }
+                                            )
+                                            .border(
+                                                width = if (itemFocused || isCurrent) 1.5.dp else 0.dp,
+                                                color = if (itemFocused) AccentCyan else if (isCurrent) AccentPurple else Color.Transparent,
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                            .onFocusChanged { itemFocused = it.isFocused }
+                                            .focusable()
+                                            .clickable {
+                                                playStream(ch.streamUrl, ch.title, true, false, ch.userAgent, ch.referer)
+                                                showOsd = false
                                             }
-                                        )
-                                        .border(
-                                            width = if (itemFocused || isCurrent) 1.5.dp else 0.dp,
-                                            color = if (itemFocused) AccentCyan else if (isCurrent) AccentPurple else Color.Transparent,
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-                                        .onFocusChanged { itemFocused = it.isFocused }
-                                        .focusable()
-                                        .clickable {
-                                            playStream(ch.streamUrl, ch.title, true, false, ch.userAgent, ch.referer)
-                                            showOsd = false
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text("${idx + 1}", color = AccentCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(ch.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(ch.category, color = Color.LightGray, fontSize = 11.sp, maxLines = 1)
                                         }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Text("${idx + 1}", color = AccentCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(ch.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(ch.category, color = Color.LightGray, fontSize = 11.sp, maxLines = 1)
-                                    }
-                                    if (isCurrent) {
-                                        Text("EN VIVO", color = AccentCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        if (isCurrent) {
+                                            Text("EN VIVO", color = AccentCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
-            } else {
-                    // PELÍCULAS Y SERIES: Barra de tiempo + Retroceder (-15s) + Pausar/Reanudar + Adelantar (+15s) + Subtítulos/Audio
+                } else {
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -587,30 +778,52 @@ fun TvLibreAndroidTvApp() {
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                 TvFocusButton("⏪ -15s", CardFocus) {
                                     showOsd = true
-                                    vlcPlayer.time = (vlcPlayer.time - 15000L).coerceAtLeast(0L)
+                                    if (useFallbackVlc) {
+                                        vlcPlayer.time = (vlcPlayer.time - 15000L).coerceAtLeast(0L)
+                                    } else {
+                                        exoPlayer.seekTo((exoPlayer.currentPosition - 15000L).coerceAtLeast(0L))
+                                    }
                                 }
                                 Box(modifier = Modifier.focusRequester(playPauseFocus)) {
                                     TvFocusButton(if (isPaused) "▶ Reanudar" else "⏸ Pausar", AccentCyan) {
                                         showOsd = true
-                                        if (vlcPlayer.isPlaying) {
-                                            vlcPlayer.pause()
-                                            isPaused = true
+                                        if (useFallbackVlc) {
+                                            if (vlcPlayer.isPlaying) {
+                                                vlcPlayer.pause()
+                                                isPaused = true
+                                            } else {
+                                                vlcPlayer.play()
+                                                isPaused = false
+                                            }
                                         } else {
-                                            vlcPlayer.play()
-                                            isPaused = false
+                                            if (exoPlayer.isPlaying) {
+                                                exoPlayer.pause()
+                                                isPaused = true
+                                            } else {
+                                                exoPlayer.play()
+                                                isPaused = false
+                                            }
                                         }
                                     }
                                 }
                                 TvFocusButton("⏩ +15s", CardFocus) {
                                     showOsd = true
                                     val maxPos = if (totalDurMs > 0L) totalDurMs else Long.MAX_VALUE
-                                    vlcPlayer.time = (vlcPlayer.time + 15000L).coerceAtMost(maxPos)
+                                    if (useFallbackVlc) {
+                                        vlcPlayer.time = (vlcPlayer.time + 15000L).coerceAtMost(maxPos)
+                                    } else {
+                                        exoPlayer.seekTo((exoPlayer.currentPosition + 15000L).coerceAtMost(maxPos))
+                                    }
                                 }
                             }
 
-                            TvFocusButton("💬 Subtítulos / Audio / Calidad", AccentPurple) {
+                            TvFocusButton("💬 Modo Compatibilidad / Audio", AccentPurple) {
                                 showOsd = true
-                                showTrackDialog = true
+                                if (!useFallbackVlc) {
+                                    scope.launch { startVlcFallbackTv(currentStreamUrl, currentUserAgent, currentReferer) }
+                                } else {
+                                    showTrackDialog = true
+                                }
                             }
                         }
                     }
@@ -680,27 +893,7 @@ fun TvLibreAndroidTvApp() {
                 }
             }
         }
-    }
-
-        LaunchedEffect(currentStreamUrl) {
-        if (currentStreamUrl.isBlank()) return@LaunchedEffect
-        kotlinx.coroutines.delay(7000L)
-        if (!vlcPlayer.isPlaying) {
-            val baseName = currentStreamTitle.replace(Regex("\\([^)]*\\)|\\[[^\\]]*\\]"), "").trim().lowercase()
-            val alt = channels.firstOrNull { ch ->
-                ch.streamUrl !in triedUrlsForCurrent &&
-                ch.streamUrl !in hiddenChannelUrls &&
-                ch.title.replace(Regex("\\([^)]*\\)|\\[[^\\]]*\\]"), "").trim().lowercase() == baseName
-            }
-            if (alt != null) {
-                triedUrlsForCurrent = triedUrlsForCurrent + alt.streamUrl
-                playStream(alt.streamUrl, alt.title, isFullscreen, false, alt.userAgent, alt.referer, resetTried = false)
-            } else {
-                streamOfflineMessage = "Señal no disponible o bloqueada por región/servidor"
-            }
-        } else {
-            streamOfflineMessage = null
-        }
+        return
     }
 
     // SISTEMA DE LICENCIA: 7 DÍAS DE PRUEBA + ACTIVACIÓN POR ID DE EQUIPO
@@ -776,7 +969,7 @@ fun TvLibreAndroidTvApp() {
         return
     }
 
-    // 2. INTERFAZ PRINCIPAL: BANNER DE BORDE A BORDE + LIENZO CONTINUO SIN CAJAS
+    // 2. INTERFAZ PRINCIPAL
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -909,21 +1102,37 @@ fun TvLibreAndroidTvApp() {
                         Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(Color.White.copy(alpha = 0.08f)))
                         Column(modifier = Modifier.weight(0.64f).fillMaxHeight()) {
                             Box(modifier = Modifier.weight(1f).fillMaxWidth().background(Color.Black)) {
-                                AndroidView(
-                                    factory = { ctx ->
-                                        VLCVideoLayout(ctx).apply {
-                                            isFocusable = false
-                                            isFocusableInTouchMode = false
-                                            vlcPlayer.attachViews(this, null, false, false)
-                                        }
-                                    },
-                                    update = { layout ->
-                                        if (!vlcPlayer.vlcVout.areViewsAttached()) {
-                                            vlcPlayer.attachViews(layout, null, false, false)
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxSize()
-                                )
+                                if (!useFallbackVlc) {
+                                    AndroidView(
+                                        factory = { ctx ->
+                                            PlayerView(ctx).apply {
+                                                player = exoPlayer
+                                                useController = false
+                                                isFocusable = false
+                                                isFocusableInTouchMode = false
+                                                setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                                                setKeepContentOnPlayerReset(true)
+                                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                                layoutParams = ViewGroup.LayoutParams(
+                                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    AndroidView(
+                                        factory = { ctx ->
+                                            VLCVideoLayout(ctx).apply {
+                                                isFocusable = false
+                                                isFocusableInTouchMode = false
+                                                vlcPlayer.attachViews(this, null, false, false)
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
                                 streamOfflineMessage?.let { msg ->
                                     Column(
                                         modifier = Modifier
@@ -1089,7 +1298,6 @@ fun TvLibreAndroidTvApp() {
                                                 .clickable {
                                                     executeProtected(ch.title, ch.category) {
                                                         playStream(ch.streamUrl, ch.title, true, false, ch.userAgent, ch.referer)
-                                                        isFullscreen = true
                                                     }
                                                 }
                                                 .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1115,7 +1323,6 @@ fun TvLibreAndroidTvApp() {
                                                 .clickable {
                                                     executeProtected(vod.title, vod.category) {
                                                         playStream(vod.streamUrl, vod.title, true, true)
-                                                        isFullscreen = true
                                                     }
                                                 }
                                                 .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1239,7 +1446,7 @@ fun TvLibreAndroidTvApp() {
                                             .background(if (focused) AccentCyan.copy(alpha = 0.25f) else PanelSlate)
                                             .border(if (focused) 2.dp else 1.dp, if (focused) Color.White else AccentPurple.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
                                             .onFocusChanged { focused = it.isFocused }.focusable()
-                                            .clickable { executeProtected(ch.title, ch.category) { playStream(ch.streamUrl, ch.title, true, false) } }
+                                            .clickable { executeProtected(ch.title, ch.category) { playStream(ch.streamUrl, ch.title, true, false, ch.userAgent, ch.referer) } }
                                             .padding(14.dp)
                                     ) {
                                         Text(ch.title, color = Color.White, fontWeight = FontWeight.Bold)
@@ -1253,6 +1460,7 @@ fun TvLibreAndroidTvApp() {
             }
         }
     }
+
     selectedVodDetail?.let { vod ->
         Dialog(onDismissRequest = { selectedVodDetail = null }) {
             Column(modifier = Modifier.width(560.dp).clip(RoundedCornerShape(16.dp)).background(PanelSlate).border(2.dp, AccentCyan, RoundedCornerShape(16.dp)).padding(24.dp)) {
