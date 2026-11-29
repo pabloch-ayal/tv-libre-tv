@@ -68,10 +68,6 @@ private val AccentPurple = Color(0xFF7C3AED)
 private val AccentPink = Color(0xFFEC4899)
 private val AccentOrange = Color(0xFFFF5722)
 
-    val label: String,
-    val trackIndex: Int,
-    val isOffOption: Boolean = false
-)
 
 fun isAdultContent(title: String, category: String): Boolean {
     val combined = "$title $category".lowercase()
